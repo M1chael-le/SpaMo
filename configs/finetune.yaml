@@ -66,7 +66,7 @@ data:
         vid_root: ./dataset/Phoenix14T
         feat_root: /pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/spa_feat_p14t
         mae_feat_root: /pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/mo_feat_p14t
-        mode: test
+        mode: dev
         spatial: true
         spatiotemporal: true
         spatial_postfix: ""
