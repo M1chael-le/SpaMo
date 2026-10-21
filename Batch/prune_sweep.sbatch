@@ -27,7 +27,7 @@ RATIO=$(printf "0.%d" "$SLURM_ARRAY_TASK_ID")
 
 source /home/ka/ka_stud/ka_uvelk/miniconda3/etc/profile.d/conda.sh
 conda activate SpaMo
-cd /pfs/data6/home/ka/ka_stud/ka_uvelk/models/SpaMo
+cd "$SLURM_SUBMIT_DIR"
 
 srun python main.py -c "$CONFIG" -e bleu -l "$LOG_DIR" --ckpt "$CKPT" \
     --head_ratio "$RATIO" --ffn_ratio "$RATIO" -n "${NAME}${PCT}"

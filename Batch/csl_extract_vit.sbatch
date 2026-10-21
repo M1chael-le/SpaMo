@@ -23,7 +23,7 @@ export HF_HUB_CACHE="$CACHE_DIR"
 
 source /home/ka/ka_stud/ka_uvelk/miniconda3/etc/profile.d/conda.sh
 conda activate SpaMo
-cd /pfs/data6/home/ka/ka_stud/ka_uvelk/models/SpaMo
+cd "$SLURM_SUBMIT_DIR"
 
 srun python scripts/vit_extract_feature.py \
     --anno_root "$ANNO_ROOT" \

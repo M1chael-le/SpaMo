@@ -9,8 +9,10 @@ import torch.nn.functional as F
 
 from torch.nn.utils.rnn import pad_sequence
 from transformers import AutoTokenizer, AutoModelForSeq2SeqLM, T5ForConditionalGeneration
-from transformers import BertConfig, BertModel
+from transformers import BertConfig, BertModel, BitsAndBytesConfig
 from peft import LoraConfig, get_peft_model, TaskType
+from peft.tuners.lora import LoraLayer
+import bitsandbytes as bnb
 
 from spamo.tconv import TemporalConv
 from utils.helpers import create_mask, derangement
@@ -55,6 +57,7 @@ class FlanT5SLT(AbstractSLT):
         lora_r: int = 16,
         lora_alpha: int = 32,
         lora_dropout: float = 0.1,
+        lora_target_modules: Optional[List[str]] = None,
         lr_warmup_steps: Optional[int] = None,
         min_lr: Optional[float] = None,
         **kwargs
@@ -83,6 +86,7 @@ class FlanT5SLT(AbstractSLT):
         self.lora_r = lora_r
         self.lora_alpha = lora_alpha
         self.lora_dropout = lora_dropout
+        self.lora_target_modules = list(lora_target_modules) if lora_target_modules else ["q", "v"]
         self.lr_warmup_steps = lr_warmup_steps
         self.min_lr = min_lr
         self.prune_spec = None
@@ -93,7 +97,7 @@ class FlanT5SLT(AbstractSLT):
         # Apply the selected tuning strategy
         if tuning_type == 'freeze':
             self._freeze_model()
-        elif tuning_type == 'lora':
+        elif tuning_type in ('lora', 'qlora'):
             self._apply_lora()
 
         self.set_container()
@@ -124,7 +128,11 @@ class FlanT5SLT(AbstractSLT):
 
     def prune(self, spec: Dict) -> None:
         """Physically remove the attention heads / FFN neurons in spec from the T5 model."""
-        if self.tuning_type == 'lora':
+        if self.tuning_type == 'qlora':
+            # 4-bit weights cannot be sliced: prune the dense equivalent and recover it with bf16 LoRA
+            self._merge_qlora_dense()
+            self.tuning_type = 'lora'
+        elif self.tuning_type == 'lora':
             self.t5_model = self.t5_model.merge_and_unload()
 
         n_before = count_params(self.t5_model)
@@ -140,8 +148,64 @@ class FlanT5SLT(AbstractSLT):
             self._apply_lora()
         self.prune_spec = spec
 
+    def _merge_qlora_dense(self) -> None:
+        """
+        Fold the LoRA adapters into the dequantized NF4 base weights, giving a plain T5 with dense
+        linear layers that computes what the trained QLoRA model computes. Not peft's merge_and_unload:
+        on 4-bit layers it re-quantizes the merged weights, adding a second rounding error.
+        """
+        t5 = self.t5_model.get_base_model()
+        for parent in list(t5.modules()):
+            if isinstance(parent, LoraLayer):
+                continue
+            for name, child in list(parent.named_children()):
+                base = child.get_base_layer() if isinstance(child, LoraLayer) else child
+                if isinstance(base, bnb.nn.Linear4bit):
+                    weight = bnb.functional.dequantize_4bit(base.weight.data, base.weight.quant_state)
+                elif isinstance(child, LoraLayer):
+                    weight = base.weight.data  # unquantized base, e.g. mT5 `wo` kept in fp32
+                else:
+                    continue
+                merged = weight.float()
+                if isinstance(child, LoraLayer):
+                    for adapter in child.active_adapters:
+                        merged += child.get_delta_weight(adapter).float()
+                dense = nn.Linear(base.in_features, base.out_features, bias=base.bias is not None,
+                                  device=weight.device, dtype=weight.dtype)
+                dense.weight.data.copy_(merged)
+                if base.bias is not None:
+                    dense.bias.data.copy_(base.bias.data)
+                setattr(parent, name, dense)
+        # The HF model is no longer quantized; drop the flags that make it refuse dtype casts
+        t5.is_quantized = t5.is_loaded_in_4bit = False
+        t5.hf_quantizer = t5.quantization_method = None
+        t5.config.__dict__.pop('quantization_config', None)
+        self.t5_model = t5
+        print("QLoRA adapters merged into the dequantized T5 base (dense, bf16).")
+
+    def _frozen_base_keys(self) -> set:
+        """State-dict keys of the frozen T5 base (incl. bitsandbytes quant-state entries)."""
+        trainable = {n for n, p in self.named_parameters() if p.requires_grad}
+        return {k for k in self.state_dict() if k.startswith('t5_model.') and k not in trainable}
+
     def on_save_checkpoint(self, checkpoint: Dict) -> None:
         checkpoint['prune_spec'] = self.prune_spec
+        if self.tuning_type == 'qlora':
+            # The frozen 4-bit base is rebuilt deterministically from model_name on load,
+            # and bitsandbytes quant-state keys cannot be loaded back with load_state_dict anyway
+            frozen = self._frozen_base_keys()
+            checkpoint['state_dict'] = {k: v for k, v in checkpoint['state_dict'].items() if k not in frozen}
+
+    def load_state_dict(self, state_dict, strict: bool = True):
+        if self.tuning_type != 'qlora':
+            return super().load_state_dict(state_dict, strict=strict)
+        result = super().load_state_dict(state_dict, strict=False)
+        if strict:
+            missing = set(result.missing_keys) - self._frozen_base_keys()
+            if missing or result.unexpected_keys:
+                raise RuntimeError(f"QLoRA checkpoint mismatch: missing {sorted(missing)[:5]}, "
+                                   f"unexpected {result.unexpected_keys[:5]}")
+        return result
 
     def on_load_checkpoint(self, checkpoint: Dict) -> None:
         # Rebuild the pruned structure before the state dict is loaded
@@ -154,13 +218,13 @@ class FlanT5SLT(AbstractSLT):
         lora_config = LoraConfig(
             r=self.lora_r,
             lora_alpha=self.lora_alpha,
-            target_modules=["q", "v"],
+            target_modules=self.lora_target_modules,
             lora_dropout=self.lora_dropout,
             bias="none",
             task_type=TaskType.SEQ_2_SEQ_LM
         )
         self.t5_model = get_peft_model(self.t5_model, lora_config)
-        print("LoRA adapter applied to T5 model.")
+        print(f"LoRA adapter applied to T5 model ({self.tuning_type}, targets: {self.lora_target_modules}).")
 
     def _freeze_model(self) -> None:
         """Freeze the T5 model parameters."""
@@ -182,11 +246,27 @@ class FlanT5SLT(AbstractSLT):
             t5_model: Name or path of the T5 model to use
         """
         
+        # QLoRA: frozen base weights in 4-bit NF4 with double quantization, compute in bf16.
+        # bitsandbytes quantizes on load, so the model has to be placed on the GPU directly.
+        # mT5 keeps `wo` unquantized in fp32 (_keep_in_fp32_modules); embeddings / lm_head stay bf16.
+        quant_kwargs = {}
+        if self.tuning_type == 'qlora':
+            quant_kwargs = dict(
+                quantization_config=BitsAndBytesConfig(
+                    load_in_4bit=True,
+                    bnb_4bit_quant_type='nf4',
+                    bnb_4bit_use_double_quant=True,
+                    bnb_4bit_compute_dtype=torch.bfloat16,
+                ),
+                device_map={'': int(os.environ.get('LOCAL_RANK', 0))},
+            )
+
         # Load the textual model
         self.t5_model = T5ForConditionalGeneration.from_pretrained(
             t5_model, 
             cache_dir=self.cache_dir,
             torch_dtype=torch.bfloat16, 
+            **quant_kwargs,
         )
         
         # Load the tokenizer

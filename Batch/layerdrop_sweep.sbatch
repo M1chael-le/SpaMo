@@ -25,7 +25,7 @@ if [ "$SLURM_ARRAY_TASK_ID" -lt 6 ]; then STACK=encoder; else STACK=decoder; fi
 
 source /home/ka/ka_stud/ka_uvelk/miniconda3/etc/profile.d/conda.sh
 conda activate SpaMo
-cd /pfs/data6/home/ka/ka_stud/ka_uvelk/models/SpaMo
+cd "$SLURM_SUBMIT_DIR"
 
 srun python main.py -c "$CONFIG" -e bleu -l "$LOG_DIR" --ckpt "$CKPT" \
     --drop_${STACK} "$K" -n "${NAME}_${STACK:0:3}${K}"
