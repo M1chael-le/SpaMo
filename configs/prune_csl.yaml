@@ -35,7 +35,7 @@ lightning:
     accumulate_grad_batches: 2
     accelerator: gpu
     devices: 1
-    max_epochs: 60
+    max_epochs: 100
     gradient_clip_val: 1.0
     check_val_every_n_epoch: 2
     precision: bf16
@@ -93,5 +93,5 @@ pruning:
   ffn_ratio: 0.0            # overridden by --ffn_ratio
   scope: per_layer          # per_layer | global
   num_calib_batches: 256
-  scores_path: /pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/prune_scores_csl.pt
+  scores_path: /pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/prune_scores_csl_e79.pt   # one file per checkpoint
   eval_before_recovery: true

@@ -1,0 +1,5 @@
+# QLoRA override: frozen 4-bit NF4 T5 with LoRA adapters on top.
+# Usage: python main.py -c configs/finetune.yaml configs/qlora.yaml ...
+model:
+  params:
+    tuning_type: qlora

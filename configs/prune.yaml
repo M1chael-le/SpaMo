@@ -92,5 +92,5 @@ pruning:
   ffn_ratio: 0.0            # overridden by --ffn_ratio
   scope: per_layer          # per_layer | global
   num_calib_batches: 256
-  scores_path: /pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/prune_scores_p14t.pt
+  scores_path: /pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/prune_scores_p14t_e73.pt   # one file per checkpoint
   eval_before_recovery: true

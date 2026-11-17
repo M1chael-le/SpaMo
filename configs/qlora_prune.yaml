@@ -1,0 +1,7 @@
+# QLoRA recovery after pruning: the bf16 checkpoint (--ckpt) is loaded and pruned,
+# then the pruned T5 is quantized to 4-bit NF4 and recovered with LoRA.
+# Usage: python main.py -c configs/prune.yaml configs/qlora_prune.yaml --ckpt ...
+model:
+  params:
+    tuning_type: qlora
+    quantize_after_prune: true
