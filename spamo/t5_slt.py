@@ -18,7 +18,7 @@ from spamo.mm_projector import build_vision_projector
 from utils.evaluate import evaluate_results
 from spamo.clip_loss import clip_loss
 from spamo.asb import AbstractSLT
-from transformers import get_cosine_schedule_with_warmup
+from transformers import get_cosine_schedule_with_warmup, get_cosine_with_min_lr_schedule_with_warmup
 
 
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
@@ -54,6 +54,8 @@ class FlanT5SLT(AbstractSLT):
         lora_r: int = 16,
         lora_alpha: int = 32,
         lora_dropout: float = 0.1,
+        lr_warmup_steps: Optional[int] = None,
+        min_lr: Optional[float] = None,
         **kwargs
     ):
         super().__init__(**kwargs)
@@ -80,6 +82,8 @@ class FlanT5SLT(AbstractSLT):
         self.lora_r = lora_r
         self.lora_alpha = lora_alpha
         self.lora_dropout = lora_dropout
+        self.lr_warmup_steps = lr_warmup_steps
+        self.min_lr = min_lr
         
         self.prepare_models(model_name)
 
@@ -627,13 +631,25 @@ class FlanT5SLT(AbstractSLT):
             if hasattr(self.trainer, 'accumulate_grad_batches'):
                 total_steps = total_steps // self.trainer.accumulate_grad_batches
         
-        warmup_steps = int(total_steps * 0.1)
+        if self.lr_warmup_steps is not None:
+            warmup_steps = self.lr_warmup_steps
+        else:
+            warmup_steps = int(total_steps * 0.1)
 
-        scheduler = get_cosine_schedule_with_warmup(
-            optimizer=optimizer,
-            num_warmup_steps=warmup_steps,
-            num_training_steps=total_steps,
-        )
+        if self.min_lr is not None:
+            # Cosine decay to min_lr instead of 0 (SpaMo paper, Appendix A)
+            scheduler = get_cosine_with_min_lr_schedule_with_warmup(
+                optimizer=optimizer,
+                num_warmup_steps=warmup_steps,
+                num_training_steps=total_steps,
+                min_lr=self.min_lr,
+            )
+        else:
+            scheduler = get_cosine_schedule_with_warmup(
+                optimizer=optimizer,
+                num_warmup_steps=warmup_steps,
+                num_training_steps=total_steps,
+            )
 
         return {
             "optimizer": optimizer,

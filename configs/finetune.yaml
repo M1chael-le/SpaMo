@@ -3,6 +3,8 @@ model:
   
   params:     
     lr: 1.0e-4
+    lr_warmup_steps: 10000
+    min_lr: 5.0e-5
     monitor: val/bleu4
     model_name: google/flan-t5-xl
     cache_dir: /pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/hf_cache
@@ -35,7 +37,7 @@ lightning:
     accumulate_grad_batches: 2
     accelerator: gpu
     devices: 1
-    max_epochs: 40
+    max_epochs: 120  # paper (App. A.3) says 40, but our runs need ~100 epochs to converge
     gradient_clip_val: 1.0
     check_val_every_n_epoch: 2
     precision: bf16
@@ -66,7 +68,7 @@ data:
         vid_root: ./dataset/Phoenix14T
         feat_root: /pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/spa_feat_p14t
         mae_feat_root: /pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/mo_feat_p14t
-        mode: test
+        mode: dev
         spatial: true
         spatiotemporal: true
         spatial_postfix: ""
