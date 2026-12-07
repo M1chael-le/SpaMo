@@ -1,5 +1,4 @@
 import argparse
-import time
 import os
 import os.path as osp
 import glob
@@ -73,28 +72,15 @@ def get_parser():
     
     parser.add_argument('--save_dir', help='where to save the output', required=True)
     parser.add_argument('--model_name', help='ViT model name', default='openai/clip-vit-large-patch14')
-    parser.add_argument('--mode', nargs='+', default=['dev', 'test', 'train'], help='splits to process')
-    parser.add_argument('--shard', type=int, default=0,
-                        help='process only shard K (0-based) of each split, for jobs with a time limit')
-    parser.add_argument('--num_shards', type=int, default=1)
 
     return parser
-
-def shard_range(num, shard, num_shards):
-    """Contiguous index range [start, end) of shard `shard` out of `num_shards`."""
-    start = num * shard // num_shards
-    end = num * (shard + 1) // num_shards
-    return start, end
-
 
 def get_iterator(args, mode):
     batch_size = args.batch_size
     
     data = np.load(os.path.join(args.anno_root, f'{mode}_info.npy'), allow_pickle=True).item()
-    start, end = shard_range(len(data) - 1, args.shard, args.num_shards)
-    num = end - start
+    num = len(data) - 1
     ds_name = osp.split(args.anno_root)[-1]
-    t_load = time.time()
     reader = ViTFeatureReader(
         args.model_name, 
         device=args.device, 
@@ -103,12 +89,9 @@ def get_iterator(args, mode):
         nth_layer=args.nth_layer,
         cache_dir=args.cache_dir
     )
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-    print(f'[timing] {mode}: model loaded in {time.time() - t_load:.1f}s', flush=True)
     
     def iterate():
-        for i in range(start, end):
+        for i in range(num):
             fname = data[i]['folder']
             
             if ds_name == 'Phoenix14T' or ds_name == 'CSL-Daily':
@@ -142,9 +125,10 @@ def get_iterator(args, mode):
 
 
 def main():
-    args = get_parser().parse_args()
-    t_total = time.time()
-    for m in args.mode:
+    mode = ["dev", "test", "train"]
+    for m in mode:
+        parser = get_parser()
+        args = parser.parse_args()
 
         ds_name = osp.split(args.anno_root)[-1]
         _model_name = os.path.split(args.model_name)[-1]
@@ -162,7 +146,6 @@ def main():
 
         generator, num = get_iterator(args, _m)
         iterator = generator()
-        t_split = time.time()
 
         for vit_feat in tqdm.tqdm(iterator, total=num):
             feats, id, st = vit_feat
@@ -177,10 +160,6 @@ def main():
                 postfix = f'_{st}{postfix}'
             
             np.save(osp.join(save_path, f'{id}{postfix}.npy'), feats)
-
-        print(f'[timing] {m} shard {args.shard}/{args.num_shards}: {num} videos in '
-              f'{time.time() - t_split:.1f}s', flush=True)
-    print(f'[timing] total {time.time() - t_total:.1f}s', flush=True)
 
 
 if __name__ == "__main__":

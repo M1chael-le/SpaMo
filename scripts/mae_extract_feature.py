@@ -1,5 +1,4 @@
 import os
-import time
 import numpy as np
 import torch
 import argparse
@@ -56,31 +55,19 @@ def get_parser():
     parser.add_argument('--batch_size', type=int, default=32)
     parser.add_argument('--device', help='device to use', default='cpu')
     parser.add_argument('--overlap_size', type=int, default=8)
-    parser.add_argument('--mode', nargs='+', type=str, default=['dev', 'test', 'train'], help='splits to process')
+    parser.add_argument('--mode', nargs='+', type=str)
     parser.add_argument('--nth_layer', type=int, default=-1)
     parser.add_argument('--cache_dir', help='cache dir for model', default=None)
-    parser.add_argument('--shard', type=int, default=0,
-                        help='process only shard K (0-based) of each split, for jobs with a time limit')
-    parser.add_argument('--num_shards', type=int, default=1)
     return parser
-
-
-def shard_range(num, shard, num_shards):
-    """Contiguous index range [start, end) of shard `shard` out of `num_shards`."""
-    start = num * shard // num_shards
-    end = num * (shard + 1) // num_shards
-    return start, end
 
 
 def get_iterator(args, mode):
     batch_size = args.batch_size
 
     data = np.load(os.path.join(args.anno_root, f'{mode}_info.npy'), allow_pickle=True).item()
-    start, end = shard_range(len(data) - 1, args.shard, args.num_shards)
-    num = end - start
+    num = len(data) - 1
     ds_name = osp.split(args.anno_root)[-1]
 
-    t_load = time.time()
     reader = VideoMAEFeatureReader(
         args.model_name, 
         device=args.device, 
@@ -88,12 +75,9 @@ def get_iterator(args, mode):
         nth_layer=args.nth_layer,
         cache_dir=args.cache_dir
     )
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-    print(f'[timing] {mode}: model loaded in {time.time() - t_load:.1f}s', flush=True)
     
     def iterate():
-        for i in range(start, end):
+        for i in range(num):
             fname = data[i]['folder']
             
             if ds_name == 'Phoenix14T' or ds_name == 'CSL-Daily':
@@ -145,8 +129,8 @@ def main():
     parser = get_parser()
     args = parser.parse_args()
 
-    t_total = time.time()
-    for m in args.mode:
+    mode = ["dev", "test", "train"]
+    for m in mode:
         ds_name = osp.split(args.anno_root)[-1]
         fname = f'mae_feat_{ds_name}'
         os.makedirs(osp.join(args.save_dir, fname, m), exist_ok=True)
@@ -161,7 +145,6 @@ def main():
 
         generator, num = get_iterator(args, _m)
         iterator = generator()
-        t_split = time.time()
 
         for vit_feat in tqdm.tqdm(iterator, total=num):
             feats, id, st = vit_feat
@@ -172,10 +155,6 @@ def main():
                 postfix = f'_{st}{postfix}'
             
             np.save(osp.join(save_path, f'{id}{postfix}.npy'), feats)
-
-        print(f'[timing] {m} shard {args.shard}/{args.num_shards}: {num} videos in '
-              f'{time.time() - t_split:.1f}s', flush=True)
-    print(f'[timing] total {time.time() - t_total:.1f}s', flush=True)
 
 
 if __name__ == "__main__":
