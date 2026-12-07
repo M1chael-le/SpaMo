@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=spamo-train
-#SBATCH --partition=gpu_a100_il
+#SBATCH --partition=gpu_h100
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=24000
@@ -8,7 +8,7 @@
 #SBATCH --output=/pfs/work9/workspace/scratch/ka_uvelk-slt-models/slurm/%x-%j.out
 #SBATCH --error=/pfs/work9/workspace/scratch/ka_uvelk-slt-models/slurm/%x-%j.err
 
-# Step 3 of the rerun: training on one A100, at most 16 h per job.
+# Step 3 of the rerun: training on one H100, at most 16 h per job.
 # Resumable: if a run named NAME already has checkpoints/last.ckpt it continues
 # from there (same log dir and wandb run); once training has finished, the run
 # dir gets a DONE marker and later jobs exit right away. Submit chained jobs

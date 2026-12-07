@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=spamo-extract
-#SBATCH --partition=gpu_a100_il
+#SBATCH --partition=gpu_h100
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=8000
@@ -8,14 +8,12 @@
 #SBATCH --output=/pfs/work9/workspace/scratch/ka_uvelk-slt-models/slurm/%x-%j.out
 #SBATCH --error=/pfs/work9/workspace/scratch/ka_uvelk-slt-models/slurm/%x-%j.err
 
-# Step 2 of the rerun: feature extraction (paper Sec. 4.1) on one A100, at most 16 h per job.
+# Step 2 of the rerun: feature extraction (paper Sec. 4.1) on one H100, at most 16 h per job.
 #   vit: CLIP ViT-L/14 with S2 (scales 1 2)  -> features/clip-vit-large-patch14_feat_<ds>/<split>/<id>_s2wrapping.npy
 #   mae: VideoMAE-L, 16-frame clips, stride 8 -> features/mae_feat_<ds>/<split>/<id>_overlap-8.npy
-# Every job prints "[timing]" lines (model load, videos and seconds per split);
-# the sum over all jobs is the total feature extraction time.
-# Extra args go to the script, to split work that does not fit into 16 h:
-#   --mode train --shard 0 --num_shards 2   (first half of the train split)
-# Usage: sbatch Batch/extract_features.sbatch {phoenix|csl} {vit|mae} [--mode ...] [--shard K --num_shards N]
+# Each job processes dev, test and train in one go and prints "[timing]" start/end lines;
+# per-split durations are in the tqdm progress bars of the .err log.
+# Usage: sbatch Batch/extract_features.sbatch {phoenix|csl} {vit|mae}
 
 set -euo pipefail
 source /pfs/data6/home/ka/ka_stud/ka_uvelk/models/SpaMo/Batch/env.sh
