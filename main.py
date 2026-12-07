@@ -9,7 +9,7 @@ from typing import Dict, List, Optional, Union, Any
 import pytorch_lightning as pl
 from omegaconf import OmegaConf
 from pytorch_lightning import seed_everything
-from pytorch_lightning.callbacks import EarlyStopping, ModelCheckpoint
+from pytorch_lightning.callbacks import Callback, EarlyStopping, ModelCheckpoint, Timer
 from pytorch_lightning.trainer import Trainer
 
 from utils.helpers import instantiate_from_config
@@ -93,6 +93,14 @@ def get_parser() -> argparse.ArgumentParser:
         '-e', '--evaluation', type=str, default='mse',
         help='Evaluation metric to use'
     )
+    parser.add_argument(
+        '--save_top_k', type=int, default=1,
+        help='Number of best checkpoints to keep'
+    )
+    parser.add_argument(
+        '--wandb_project', type=str, default=None,
+        help='wandb project to log to (default: $WANDB_PROJECT, else lightning_logs)'
+    )
     return parser
 
 
@@ -146,6 +154,23 @@ def setup_logging_dirs(opt: argparse.Namespace) -> tuple:
     return logdir, ckpt, nowname
 
 
+class TrainTimeLogger(Callback):
+    """Logs the effective training wall time (incl. validation) measured by a Timer.
+
+    The Timer state is stored in checkpoints, so after resuming from last.ckpt the
+    time continues from that checkpoint and epochs redone after a job timeout are
+    not counted twice.
+    """
+    def __init__(self, timer: Timer):
+        self.timer = timer
+
+    def on_train_epoch_end(self, trainer, pl_module):
+        pl_module.log('time/train_elapsed_h', self.timer.time_elapsed('train') / 3600)
+
+    def on_train_end(self, trainer, pl_module):
+        print(f"[timing] effective training time {self.timer.time_elapsed('train') / 3600:.2f} h")
+
+
 def configure_callbacks(
     opt: argparse.Namespace, 
     model: pl.LightningModule, 
@@ -181,8 +206,9 @@ def configure_callbacks(
             filename="epoch={epoch:05}-step={step:07}-bleu4={val/bleu4:.2f}", 
             monitor=model.monitor, 
             auto_insert_metric_name=False, 
-            save_top_k=1, 
-            mode="max"
+            save_top_k=opt.save_top_k, 
+            mode="max",
+            save_last=True  # last.ckpt, to resume across Slurm jobs
         ))
         callbacks.append(EarlyStopping(
             monitor=model.monitor, verbose=True, patience=50, mode="max"
@@ -193,13 +219,17 @@ def configure_callbacks(
             filename="epoch={epoch:05}-step={step:07}-loss={val/contra_loss:.4f}", 
             monitor=model.monitor, 
             auto_insert_metric_name=False, 
-            save_top_k=1, 
+            save_top_k=opt.save_top_k, 
             mode="min"
         ))
         callbacks.append(EarlyStopping(
             monitor=model.monitor, verbose=True, patience=50, mode="min"
         ))
     
+    # Effective training time, kept across resumed jobs
+    timer = Timer()
+    callbacks += [timer, TrainTimeLogger(timer)]
+
     # Setup callback for logging configuration
     callbacks.append(SetupCallback(
         resume=opt.resume, 
@@ -214,7 +244,7 @@ def configure_callbacks(
     return callbacks
 
 
-def configure_logger(logger_type: str, logdir: str, nowname: str) -> Dict:
+def configure_logger(logger_type: str, logdir: str, nowname: str, project: Optional[str] = None) -> Dict:
     """Configure the logger.
     
     Args:
@@ -232,6 +262,7 @@ def configure_logger(logger_type: str, logdir: str, nowname: str) -> Dict:
                 "name": nowname,
                 "save_dir": logdir,
                 "id": nowname,
+                **({"project": project} if project else {}),
             }
         },
         "testtube": {
@@ -305,7 +336,7 @@ def main():
     
     # Configure trainer with callbacks and logger for non-dev runs
     if not opt.fast_dev_run:
-        logger_cfg = configure_logger("wandb", logdir, nowname)
+        logger_cfg = configure_logger("wandb", logdir, nowname, opt.wandb_project)
         trainer_opt.logger = instantiate_from_config(logger_cfg)
         
         trainer_opt.callbacks = configure_callbacks(

@@ -7,7 +7,7 @@ model:
     min_lr: 5.0e-5
     monitor: val/bleu4
     model_name: bigscience/mt0-xl
-    cache_dir: /pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/hf_cache
+    cache_dir: /pfs/work9/workspace/scratch/ka_uvelk-slt-models/SpaMo/hf_cache
     inter_hidden: 768
     input_size: 2048
     beam_size: 5
@@ -53,8 +53,8 @@ data:
       params:
         anno_root: ./preprocess/CSL-Daily
         vid_root: /pfs/work9/workspace/scratch/ka_uvelk-datasets/CSL-Daily
-        feat_root: /pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/clip-vit-large-patch14_feat_CSL-Daily
-        mae_feat_root: /pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/mae_feat_CSL-Daily
+        feat_root: /pfs/work9/workspace/scratch/ka_uvelk-slt-models/SpaMo/features/clip-vit-large-patch14_feat_CSL-Daily
+        mae_feat_root: /pfs/work9/workspace/scratch/ka_uvelk-slt-models/SpaMo/features/mae_feat_CSL-Daily
         mode: train
         spatial: true
         spatiotemporal: true
@@ -66,8 +66,8 @@ data:
       params:
         anno_root: ./preprocess/CSL-Daily
         vid_root: /pfs/work9/workspace/scratch/ka_uvelk-datasets/CSL-Daily
-        feat_root: /pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/clip-vit-large-patch14_feat_CSL-Daily
-        mae_feat_root: /pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/mae_feat_CSL-Daily
+        feat_root: /pfs/work9/workspace/scratch/ka_uvelk-slt-models/SpaMo/features/clip-vit-large-patch14_feat_CSL-Daily
+        mae_feat_root: /pfs/work9/workspace/scratch/ka_uvelk-slt-models/SpaMo/features/mae_feat_CSL-Daily
         mode: dev
         spatial: true
         spatiotemporal: true
@@ -79,8 +79,8 @@ data:
       params:
         anno_root: ./preprocess/CSL-Daily
         vid_root: /pfs/work9/workspace/scratch/ka_uvelk-datasets/CSL-Daily
-        feat_root: /pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/clip-vit-large-patch14_feat_CSL-Daily
-        mae_feat_root: /pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/mae_feat_CSL-Daily
+        feat_root: /pfs/work9/workspace/scratch/ka_uvelk-slt-models/SpaMo/features/clip-vit-large-patch14_feat_CSL-Daily
+        mae_feat_root: /pfs/work9/workspace/scratch/ka_uvelk-slt-models/SpaMo/features/mae_feat_CSL-Daily
         mode: test
         spatial: true
         spatiotemporal: true
