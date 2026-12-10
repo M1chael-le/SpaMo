@@ -5,7 +5,7 @@ model:
     lr: 2.0e-4
     monitor: val/loss            # LLM-Pruner keeps the checkpoint with the lowest validation loss
     model_name: bigscience/mt0-xl
-    cache_dir: /pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/hf_cache
+    cache_dir: /pfs/work9/workspace/scratch/ka_uvelk-slt-models/SpaMo/hf_cache
     inter_hidden: 768
     input_size: 2048
     beam_size: 5
@@ -110,7 +110,7 @@ pruning:
     encoder: [3, 23]
     decoder: [3, 23]
   prune_cross_attention: true    # decoder cross-attention heads (no counterpart in decoder-only LLMs)
-  scores_path: /pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/llm_pruner_scores_csl_e79.pt
+  scores_path: /pfs/work9/workspace/scratch/ka_uvelk-slt-models/SpaMo/pruning_scores/llm_pruner_scores_csl_e79.pt
   eval_before_recovery: true
   # Recovery = LLM-Pruner post_training.py with the README command (--lora_r 8 --num_epochs 2
   # --learning_rate 1e-4 --batch_size 64) and its defaults; data = CSL-Daily training set
