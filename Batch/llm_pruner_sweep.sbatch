@@ -18,7 +18,7 @@
 
 set -euo pipefail
 
-CKPT="${1:-/pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/logs/2026-10-27T10-32-00_finetune/checkpoints/epoch=00073-step=0032856-bleu4=24.35.ckpt}"
+CKPT="${1:-/pfs/work9/workspace/scratch/ka_uvelk-slt-models/SpaMo/checkpoints/2026-10-27T10-32-00_finetune/epoch=00073-step=0032856-bleu4=24.35.ckpt}"
 CONFIG="${2:-configs/llm_pruner.yaml}"
 NAME="${3:-llmpruner}"
 LOG_DIR="/pfs/work9/workspace/scratch/ka_uvelk-models/SpaMo/logs"
