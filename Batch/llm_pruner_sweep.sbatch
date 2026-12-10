@@ -2,6 +2,7 @@
 #SBATCH --job-name=spamo-llmpruner
 #SBATCH --partition=gpu_h100
 #SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=4
 #SBATCH --mem=50000
 #SBATCH --time=24:00:00
 #SBATCH --array=0-9
