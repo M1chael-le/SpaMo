@@ -19,6 +19,7 @@ from utils.evaluate import evaluate_results
 from spamo.clip_loss import clip_loss
 from spamo.asb import AbstractSLT
 from spamo.pruning import apply_prune_spec, count_params, spec_summary
+from spamo.fp8_weights import quantize_fp8_weights
 from transformers import (get_cosine_schedule_with_warmup, get_cosine_with_min_lr_schedule_with_warmup,
                           get_linear_schedule_with_warmup)
 
@@ -129,6 +130,20 @@ class FlanT5SLT(AbstractSLT):
         self.on_load_checkpoint(checkpoint)
         self.load_state_dict(checkpoint['state_dict'])
         print(f'Checkpoint is loaded from {checkpoint_path}.')
+
+    def quantize_fp8(self) -> None:
+        """Post-training FP8 weight-only quantization of the T5 model (spamo/fp8_weights.py).
+
+        LoRA is merged into the base weights first, as for pruning, so the quantized model
+        is the one that would be deployed. Embeddings and lm_head stay in bf16.
+        """
+        if hasattr(self.t5_model, 'merge_and_unload'):
+            self.t5_model = self.t5_model.merge_and_unload()
+        n_total = count_params(self.t5_model)
+        q = quantize_fp8_weights(self.t5_model)
+        print(f"FP8 weights: {q['layers']} linear layers, {q['params'] / 1e6:.1f}M of "
+              f"{n_total / 1e6:.1f}M T5 params, {q['bytes_before'] / 1e9:.2f} GB -> "
+              f"{q['bytes_fp8'] / 1e9:.2f} GB")
 
     def prune(self, spec: Dict) -> None:
         """Physically remove the attention heads / FFN neurons in spec from the T5 model."""

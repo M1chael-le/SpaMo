@@ -125,6 +125,11 @@ def get_parser() -> argparse.ArgumentParser:
         '--scores_only', action='store_true', default=False,
         help='Only compute and cache pruning importance scores, then exit'
     )
+    parser.add_argument(
+        '--fp8_weights', action='store_true', default=False,
+        help='With --test: quantize the T5 weights to FP8 (e4m3, per output channel) '
+             'after loading --ckpt (post-training, weight-only; LoRA merged first)'
+    )
     return parser
 
 
@@ -480,6 +485,15 @@ def main():
             
             if not opt.no_test:
                 trainer.test(model, data)
+    elif opt.test and opt.fp8_weights:
+        # Quantize after loading: trainer.test(ckpt_path=...) would load the
+        # checkpoint inside test() and overwrite the quantized weights
+        if ckpt is None:
+            raise ValueError("--fp8_weights requires --ckpt pointing to a trained checkpoint")
+        model.load_pretrained_weights(ckpt)
+        model.quantize_fp8()
+        model.test_log_prefix = 'test_fp8'
+        trainer.test(model, data)
     elif opt.test:
         trainer.test(model, data, ckpt_path=ckpt)
 
