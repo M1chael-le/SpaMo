@@ -19,7 +19,8 @@ from utils.evaluate import evaluate_results
 from spamo.clip_loss import clip_loss
 from spamo.asb import AbstractSLT
 from spamo.pruning import apply_prune_spec, count_params, spec_summary
-from transformers import get_cosine_schedule_with_warmup, get_cosine_with_min_lr_schedule_with_warmup
+from transformers import (get_cosine_schedule_with_warmup, get_cosine_with_min_lr_schedule_with_warmup,
+                          get_linear_schedule_with_warmup)
 
 
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
@@ -57,6 +58,8 @@ class FlanT5SLT(AbstractSLT):
         lora_dropout: float = 0.1,
         lr_warmup_steps: Optional[int] = None,
         min_lr: Optional[float] = None,
+        lora_target_modules: Optional[List[str]] = None,
+        optimizer_style: str = 'spamo',
         **kwargs
     ):
         super().__init__(**kwargs)
@@ -85,6 +88,11 @@ class FlanT5SLT(AbstractSLT):
         self.lora_dropout = lora_dropout
         self.lr_warmup_steps = lr_warmup_steps
         self.min_lr = min_lr
+        self.lora_target_modules = list(lora_target_modules) if lora_target_modules else ["q", "v"]
+        # 'spamo': AdamW(betas 0.9/0.98, wd 0.01) + cosine; 'llm_pruner': HF Trainer defaults
+        # used by LLM-Pruner's post_training.py (AdamW, wd 0) + linear decay
+        self.optimizer_style = optimizer_style
+        self.train_only_lora = False
         self.prune_spec = None
         self.test_log_prefix = 'test'
 
@@ -124,7 +132,7 @@ class FlanT5SLT(AbstractSLT):
 
     def prune(self, spec: Dict) -> None:
         """Physically remove the attention heads / FFN neurons in spec from the T5 model."""
-        if self.tuning_type == 'lora':
+        if hasattr(self.t5_model, 'merge_and_unload'):  # may already be merged (LLM-Pruner scores)
             self.t5_model = self.t5_model.merge_and_unload()
 
         n_before = count_params(self.t5_model)
@@ -139,14 +147,42 @@ class FlanT5SLT(AbstractSLT):
         elif self.tuning_type == 'lora':
             self._apply_lora()
         self.prune_spec = spec
+        self._freeze_all_but_lora()
+
+    def configure_recovery(self, recovery: Dict) -> None:
+        """
+        Settings for the fine-tune after pruning (e.g. LLM-Pruner's post-training: new LoRA
+        on all linear layers, only LoRA trained, translation loss only). Call before prune().
+        """
+        for key in ('lora_r', 'lora_alpha', 'lora_dropout', 'lr', 'lr_warmup_steps', 'optimizer_style',
+                    'train_only_lora'):
+            if key in recovery:
+                setattr(self, key, recovery[key])
+        if 'lora_target_modules' in recovery:
+            self.lora_target_modules = list(recovery['lora_target_modules'])
+        if recovery.get('translation_loss_only', False):
+            self.cross_modal_align = False
+
+    def _freeze_all_but_lora(self) -> None:
+        if not self.train_only_lora:
+            return
+        for name, p in self.named_parameters():
+            p.requires_grad = 'lora_' in name
+        n = sum(p.numel() for p in self.parameters() if p.requires_grad)
+        print(f"Recovery trains only the LoRA adapters ({n / 1e6:.1f}M parameters)")
 
     def on_save_checkpoint(self, checkpoint: Dict) -> None:
         checkpoint['prune_spec'] = self.prune_spec
+        checkpoint['lora_config'] = {
+            'lora_r': self.lora_r, 'lora_alpha': self.lora_alpha, 'lora_dropout': self.lora_dropout,
+            'lora_target_modules': self.lora_target_modules,
+        }
 
     def on_load_checkpoint(self, checkpoint: Dict) -> None:
-        # Rebuild the pruned structure before the state dict is loaded
+        # Rebuild the pruned structure (and its LoRA adapter) before the state dict is loaded
         spec = checkpoint.get('prune_spec')
         if spec is not None and self.prune_spec is None:
+            self.configure_recovery(checkpoint.get('lora_config') or {})
             self.prune(spec)
 
     def _apply_lora(self) -> None:
@@ -154,7 +190,7 @@ class FlanT5SLT(AbstractSLT):
         lora_config = LoraConfig(
             r=self.lora_r,
             lora_alpha=self.lora_alpha,
-            target_modules=["q", "v"],
+            target_modules=self.lora_target_modules,
             lora_dropout=self.lora_dropout,
             bias="none",
             task_type=TaskType.SEQ_2_SEQ_LM
@@ -645,6 +681,8 @@ class FlanT5SLT(AbstractSLT):
         self.set_container()
 
     def configure_optimizers(self):
+        if self.optimizer_style == 'llm_pruner':
+            return self._configure_llm_pruner_optimizer()
         optimizer = torch.optim.AdamW(
             self.parameters(), 
             lr=self.lr, 
@@ -697,4 +735,24 @@ class FlanT5SLT(AbstractSLT):
                 "interval": "step",
                 "frequency": 1,
             },
+        }
+
+    def _configure_llm_pruner_optimizer(self):
+        """
+        LLM-Pruner post_training.py: transformers.Trainer with optim="adamw_torch",
+        warmup_steps=100 and the Trainer defaults (betas 0.9/0.999, eps 1e-8, weight decay 0,
+        linear decay to 0). Only trainable parameters are passed, as in the Trainer.
+        """
+        optimizer = torch.optim.AdamW(
+            [p for p in self.parameters() if p.requires_grad],
+            lr=self.lr, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.0,
+        )
+        scheduler = get_linear_schedule_with_warmup(
+            optimizer,
+            num_warmup_steps=self.lr_warmup_steps if self.lr_warmup_steps is not None else 100,
+            num_training_steps=self.trainer.estimated_stepping_batches,
+        )
+        return {
+            "optimizer": optimizer,
+            "lr_scheduler": {"scheduler": scheduler, "interval": "step", "frequency": 1},
         }

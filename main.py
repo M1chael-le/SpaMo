@@ -16,6 +16,7 @@ from pytorch_lightning.trainer import Trainer
 
 from utils.helpers import instantiate_from_config
 from spamo.callbacks import SetupCallback
+from spamo import llm_pruner
 from spamo.pruning import compute_importance, least_important_blocks, select_to_prune
 
 
@@ -107,6 +108,10 @@ def get_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         '--ffn_ratio', type=float, default=None,
         help='Fraction of FFN neurons to prune (overrides pruning.ffn_ratio)'
+    )
+    parser.add_argument(
+        '--pruning_ratio', type=float, default=None,
+        help='LLM-Pruner: fraction of heads / FFN neurons pruned in each pruned layer (overrides pruning.pruning_ratio)'
     )
     parser.add_argument(
         '--drop_encoder', type=int, default=None,
@@ -203,16 +208,18 @@ def configure_callbacks(
     
     # Add checkpointing and early stopping based on metric type
     if opt.evaluation == "bleu":
+        # val/bleu4 is maximised; a loss monitor (e.g. val/loss for LLM-Pruner recovery) is minimised
+        mode = "min" if model.monitor.endswith("loss") else "max"
         callbacks.append(ModelCheckpoint(
             dirpath=ckptdir, 
             filename="epoch={epoch:05}-step={step:07}-bleu4={val/bleu4:.2f}", 
             monitor=model.monitor, 
             auto_insert_metric_name=False, 
             save_top_k=opt.save_top_k, 
-            mode="max"
+            mode=mode
         ))
         callbacks.append(EarlyStopping(
-            monitor=model.monitor, verbose=True, patience=15, mode="max"
+            monitor=model.monitor, verbose=True, patience=15, mode=mode
         ))
     else:
         callbacks.append(ModelCheckpoint(
@@ -293,7 +300,16 @@ def pruning_amounts(opt: argparse.Namespace, pruning_config: OmegaConf) -> Dict:
         "ffn_ratio": pick("ffn_ratio", 0.0),
         "drop_encoder": pick("drop_encoder", 0),
         "drop_decoder": pick("drop_decoder", 0),
+        "pruning_ratio": pick("pruning_ratio", 0.0),
     }
+
+
+def needs_scores(opt: argparse.Namespace, pruning_config: OmegaConf, amounts: Dict) -> bool:
+    if opt.scores_only:
+        return True
+    if pruning_config.get("method", "michel") == "llm_pruner":
+        return amounts["pruning_ratio"] > 0
+    return amounts["head_ratio"] > 0 or amounts["ffn_ratio"] > 0
 
 
 def get_pruning_scores(model: pl.LightningModule, data: pl.LightningDataModule, pruning_config: OmegaConf) -> Dict:
@@ -301,9 +317,28 @@ def get_pruning_scores(model: pl.LightningModule, data: pl.LightningDataModule, 
     scores_path = pruning_config.get("scores_path")
     if scores_path and os.path.exists(scores_path):
         print(f"Loading pruning scores from {scores_path}")
-        return torch.load(scores_path)
+        scores = torch.load(scores_path)
+        cached = scores.get("meta", {}).get("method", "michel")
+        if cached != pruning_config.get("method", "michel"):
+            raise ValueError(f"{scores_path} holds {cached} scores, but pruning.method is "
+                             f"{pruning_config.get('method', 'michel')}")
+        if cached == "llm_pruner":
+            for key, default in (("taylor", "param_first"), ("num_examples", 10)):
+                if scores["meta"][key] != pruning_config.get(key, default):
+                    raise ValueError(f"{scores_path} was computed with {key}={scores['meta'][key]}")
+        return scores
 
-    scores = compute_importance(model, data.train_dataloader(), pruning_config.get("num_calib_batches", 256))
+    if pruning_config.get("method", "michel") == "llm_pruner":
+        scores = llm_pruner.compute_importance(
+            model,
+            data.datasets['train'],
+            num_examples=pruning_config.get("num_examples", 10),
+            taylor=pruning_config.get("taylor", "param_first"),
+            group_reduction=pruning_config.get("grouping_strategy", "sum"),
+            seed=pruning_config.get("calib_seed", 42),
+        )
+    else:
+        scores = compute_importance(model, data.train_dataloader(), pruning_config.get("num_calib_batches", 256))
     if scores_path:
         os.makedirs(os.path.dirname(scores_path), exist_ok=True)
         torch.save(scores, scores_path)
@@ -321,7 +356,15 @@ def run_pruning(
 ) -> None:
     """Prune the loaded model, evaluate it, fine-tune to recover, and test again."""
     amounts = pruning_amounts(opt, pruning_config)
-    if scores is not None:
+    if scores is not None and pruning_config.get("method", "michel") == "llm_pruner":
+        spec = llm_pruner.select_to_prune(
+            scores,
+            amounts["pruning_ratio"],
+            attention_layers=OmegaConf.to_container(pruning_config.attention_layers),
+            mlp_layers=OmegaConf.to_container(pruning_config.mlp_layers),
+            prune_cross_attention=pruning_config.get("prune_cross_attention", True),
+        )
+    elif scores is not None:
         spec = select_to_prune(scores, amounts["head_ratio"], amounts["ffn_ratio"], pruning_config.get("scope", "per_layer"))
     else:
         spec = {"heads": {}, "ffn": {}}
@@ -335,6 +378,8 @@ def run_pruning(
             "decoder": least_important_blocks(scan, "decoder", amounts["drop_decoder"]),
         }
     print(f"Pruning with {amounts}")
+    if pruning_config.get("recovery") is not None:
+        model.configure_recovery(OmegaConf.to_container(pruning_config.recovery))
     model.prune(spec)
 
     if pruning_config.get("eval_before_recovery", True):
@@ -402,7 +447,7 @@ def main():
         amounts = pruning_amounts(opt, pruning_config)
         # Head / FFN importance scores are only needed when heads or neurons are pruned
         scores = None
-        if opt.scores_only or amounts["head_ratio"] > 0 or amounts["ffn_ratio"] > 0:
+        if needs_scores(opt, pruning_config, amounts):
             scores = get_pruning_scores(model, data, pruning_config)
         if opt.scores_only:
             return
