@@ -5,11 +5,11 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=50000
 #SBATCH --time=24:00:00
-#SBATCH --array=0-9
+#SBATCH --array=0-8:2
 #SBATCH --output=/pfs/work9/workspace/scratch/ka_uvelk-slt-models/slurm/%x-%A_%a.out
 #SBATCH --error=/pfs/work9/workspace/scratch/ka_uvelk-slt-models/slurm/%x-%A_%a.err
 
-# LLM-Pruner sweep: array task i prunes i*10 % of the heads and FFN neurons in every pruned
+# LLM-Pruner sweep (default ratios 0, 20, 40, 60, 80 %): array task i prunes i*10 % of the heads and FFN neurons in every pruned
 # layer (blocks 3-22 of each stack), tests the pruned model (test_pruned/*), runs the
 # LLM-Pruner recovery (LoRA on all linear layers, 1,554 steps) and tests again (test/*).
 # The share of all T5 parameters removed is lower than the ratio (first 3 and last block
