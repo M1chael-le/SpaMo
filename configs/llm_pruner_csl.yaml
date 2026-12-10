@@ -31,13 +31,17 @@ lightning:
       target: pytorch_lightning.callbacks.LearningRateMonitor
       params:
         logging_interval: step
-  # LLM-Pruner post-training (README / post_training.py): 2 epochs, batch 64,
-  # evaluation every 100 optimizer steps, best checkpoint by validation loss
+  # LLM-Pruner post-training (README / post_training.py): batch 64, evaluation every 100
+  # optimizer steps, best checkpoint by validation loss. Length: as many optimizer steps
+  # (= samples seen, at batch 64) as the paper's 2 epochs on Alpaca: yahma/alpaca-cleaned
+  # has 51,760 samples, 2,000 held out -> 49,760 / 64 = 777 steps per epoch -> 1,554 steps
+  # (~5.4 epochs on the CSL-Daily training set)
   trainer:
     accumulate_grad_batches: 8     # 8 x batch_size 8 = 64
     accelerator: gpu
     devices: 1
-    max_epochs: 2
+    max_epochs: -1
+    max_steps: 1554
     gradient_clip_val: 1.0         # transformers.Trainer default max_grad_norm
     check_val_every_n_epoch: null
     val_check_interval: 800        # training batches = 100 optimizer steps (eval_steps=100)
@@ -115,7 +119,7 @@ pruning:
   scores_path: /pfs/work9/workspace/scratch/ka_uvelk-slt-models/SpaMo/pruning_scores/llm_pruner_scores_csl_e79_n97.pt
   eval_before_recovery: true
   # Recovery = LLM-Pruner post_training.py with the README command (--lora_r 8 --num_epochs 2
-  # --learning_rate 1e-4 --batch_size 64) and its defaults; data = CSL-Daily training set
+  # --learning_rate 1e-4 --batch_size 64; length in steps, see trainer) and its defaults; data = CSL-Daily training set
   # (LLM-Pruner: Alpaca)
   recovery:
     lora_r: 8

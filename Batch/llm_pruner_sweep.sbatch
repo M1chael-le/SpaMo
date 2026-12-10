@@ -11,7 +11,7 @@
 
 # LLM-Pruner sweep: array task i prunes i*10 % of the heads and FFN neurons in every pruned
 # layer (blocks 3-22 of each stack), tests the pruned model (test_pruned/*), runs the
-# LLM-Pruner recovery (LoRA on all linear layers, 2 epochs) and tests again (test/*).
+# LLM-Pruner recovery (LoRA on all linear layers, 1,554 steps) and tests again (test/*).
 # The share of all T5 parameters removed is lower than the ratio (first 3 and last block
 # and the embeddings stay dense); the log prints it ("T5 params ... removed").
 # Run llm_pruner_scores.sbatch first so all tasks share the cached scores.
