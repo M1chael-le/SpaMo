@@ -96,10 +96,12 @@ pruning:
   pruning_ratio: 0.0             # overridden by --pruning_ratio; fraction of heads / FFN neurons
                                  # removed in every pruned layer (hf_prune.py --pruning_ratio)
   # Importance (hf_prune.py defaults: --pruner_type taylor --taylor param_first
-  # --grouping_strategy sum --num_examples 10 --seed 42)
+  # --grouping_strategy sum --seed 42; sample count matched to the paper's token count)
   taylor: param_first            # param_first (Element^1) | param_mix (Element^2) | param_second | vectorize
   grouping_strategy: sum
-  num_examples: 10               # CSL-Daily training samples (LLM-Pruner: 10 BookCorpus samples)
+  num_examples: 97               # CSL-Daily training samples: as many target tokens as the paper's
+                                 # 10 x 128 = 1280 (mean 13.3 target tokens per sample)
+  calib_chunk_size: 16           # samples per forward; gradients summed exactly over chunks
   calib_seed: 42
   # Pruned layers, half-open [start, end) of 24 blocks per stack. hf_prune.py defaults
   # (3, 31 of 32 layers) leave the first 3 and the last layer unpruned, as in the paper.
@@ -110,7 +112,7 @@ pruning:
     encoder: [3, 23]
     decoder: [3, 23]
   prune_cross_attention: true    # decoder cross-attention heads (no counterpart in decoder-only LLMs)
-  scores_path: /pfs/work9/workspace/scratch/ka_uvelk-slt-models/SpaMo/pruning_scores/llm_pruner_scores_csl_e79.pt
+  scores_path: /pfs/work9/workspace/scratch/ka_uvelk-slt-models/SpaMo/pruning_scores/llm_pruner_scores_csl_e79_n97.pt
   eval_before_recovery: true
   # Recovery = LLM-Pruner post_training.py with the README command (--lora_r 8 --num_epochs 2
   # --learning_rate 1e-4 --batch_size 64) and its defaults; data = CSL-Daily training set

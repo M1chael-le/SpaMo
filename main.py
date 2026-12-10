@@ -336,6 +336,7 @@ def get_pruning_scores(model: pl.LightningModule, data: pl.LightningDataModule, 
             taylor=pruning_config.get("taylor", "param_first"),
             group_reduction=pruning_config.get("grouping_strategy", "sum"),
             seed=pruning_config.get("calib_seed", 42),
+            chunk_size=pruning_config.get("calib_chunk_size", 16),
         )
     else:
         scores = compute_importance(model, data.train_dataloader(), pruning_config.get("num_calib_batches", 256))

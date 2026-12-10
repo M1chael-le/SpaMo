@@ -24,6 +24,10 @@ Adaptations to T5 / SpaMo (everything else follows the code above):
   - per-sample gradients for param_second / param_mix come from per-sample losses
     of one batched forward pass instead of batch-size-1 forwards (SpaMo's in-context
     prompt needs >= 2 samples); T5 treats samples independently, so the gradients are the same
+  - the number of calibration samples is chosen so that the loss covers as many target
+    tokens as the paper's 10 x 128 tokens (translations are much shorter than 128 tokens);
+    the samples are processed in chunks and the gradient of the loss over all target tokens
+    is accumulated, which equals one backward over the whole batch
   - bf16 instead of fp16 (T5 overflows in fp16)
   - layer ranges apply to the encoder and the decoder stack; the decoder's
     cross-attention heads are pruned like self-attention heads (optional)
@@ -35,7 +39,6 @@ from typing import Dict, List, Optional
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.utils.data import DataLoader, Subset
 
 from spamo.pruning import collect_prunable
 
@@ -52,12 +55,14 @@ def _ffn_matrices(ffn: nn.Module) -> List[nn.Linear]:
     return [getattr(ffn, w) for w in ("wi_0", "wi_1", "wi") if hasattr(ffn, w)]
 
 
-def calibration_batch(dataset, num_examples: int, seed: int) -> List:
-    """num_examples random training samples (no repeats), as one batch."""
+def calibration_batches(dataset, num_examples: int, seed: int, chunk_size: int) -> List[List]:
+    """num_examples random training samples (no repeats), split into chunks of >= 2 samples."""
     idx = random.Random(seed).sample(range(len(dataset)), num_examples)
-    loader = DataLoader(Subset(dataset, idx), batch_size=num_examples, shuffle=False,
-                        collate_fn=dataset.collate_fn)
-    return next(iter(loader))
+    chunks = [idx[i:i + chunk_size] for i in range(0, len(idx), chunk_size)]
+    if len(chunks) > 1 and len(chunks[-1]) < 2:  # SpaMo's in-context prompt needs >= 2 samples
+        last = chunks.pop()
+        chunks[-1] = chunks[-1] + last
+    return [dataset.collate_fn([dataset[i] for i in c]) for c in chunks]
 
 
 def _forward(model, batch):
@@ -78,11 +83,15 @@ def _forward(model, batch):
     return outputs, targets
 
 
+def _token_losses(logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+    """Cross-entropy of every target token, [batch, length] (0 at ignored positions)."""
+    return F.cross_entropy(logits.float().transpose(1, 2), targets, ignore_index=-100, reduction="none")
+
+
 def _per_sample_losses(logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
     """Token-mean cross-entropy of every sample, i.e. the loss of that sample alone."""
-    ce = F.cross_entropy(logits.float().transpose(1, 2), targets, ignore_index=-100, reduction="none")
     n_tokens = (targets != -100).sum(1).clamp(min=1)
-    return ce.sum(1) / n_tokens
+    return _token_losses(logits, targets).sum(1) / n_tokens
 
 
 def _channel_importance(salience: torch.Tensor, dim: int, taylor: str) -> torch.Tensor:
@@ -117,6 +126,7 @@ def compute_importance(
     taylor: str = "param_first",
     group_reduction: str = "sum",
     seed: int = 42,
+    chunk_size: int = 16,
 ) -> Dict:
     """
     LLM-Pruner Taylor importance of every attention head and FFN neuron of model.t5_model.
@@ -149,30 +159,57 @@ def compute_importance(
         w.requires_grad_(True)
     model.zero_grad(set_to_none=True)
 
-    batch = model.transfer_batch_to_device(calibration_batch(dataset, num_examples, seed), device, 0)
-    acc_grad = {}
-    try:
-        with torch.autocast(device_type=device.type, dtype=torch.bfloat16):
-            outputs, targets = _forward(model, batch)
+    chunks = calibration_batches(dataset, num_examples, seed, chunk_size)
+    acc_grad, grad = {}, {}
 
+    def reseed():
+        # identical random crops / in-context pairings in every pass over the chunks
+        random.seed(seed)
+        torch.manual_seed(seed)
+
+    def forward(chunk):
+        with torch.autocast(device_type=device.type, dtype=torch.bfloat16):
+            return _forward(model, model.transfer_batch_to_device(chunk, device, 0))
+
+    try:
         if taylor in ("param_second", "param_mix"):
             # hf_prune.py: per sample, grad = grad * grad / num_examples, summed into acc_grad
-            losses = _per_sample_losses(outputs.logits, targets)
-            for j in range(num_examples):
-                losses[j].backward(retain_graph=True)
-                for w in weights:
-                    g = w.grad.float()
-                    acc = g * g / num_examples
-                    acc_grad[w] = acc_grad[w] + acc if w in acc_grad else acc
-                    w.grad = None
+            reseed()
+            for chunk in chunks:
+                outputs, targets = forward(chunk)
+                losses = _per_sample_losses(outputs.logits, targets)
+                for j in range(len(losses)):
+                    losses[j].backward(retain_graph=j < len(losses) - 1)
+                    for w in weights:
+                        g = w.grad.float()
+                        acc = g * g / num_examples
+                        acc_grad[w] = acc_grad[w] + acc if w in acc_grad else acc
+                        w.grad = None
+                del outputs, losses
 
-        # hf_prune.py: loss on all examples together, used by every variant
-        print(f"LLM-Pruner calibration loss = {outputs.loss.item():.4f}")
-        outputs.loss.backward()
+        # hf_prune.py: one loss over all examples (mean over all target tokens), used by every
+        # variant; accumulated over chunks as sum of token losses / total number of target tokens
+        reseed()
+        total_loss, total_tokens = 0.0, 0
+        for chunk in chunks:
+            outputs, targets = forward(chunk)
+            token_loss = _token_losses(outputs.logits, targets).sum()
+            token_loss.backward()  # divided by the total token count below
+            for w in weights:  # sum in fp32, not in the bf16 .grad
+                g = w.grad.float()
+                grad[w] = grad[w] + g if w in grad else g
+                w.grad = None
+            total_loss += token_loss.item()
+            total_tokens += int((targets != -100).sum())
+            del outputs, token_loss
+        for w in weights:
+            grad[w].div_(total_tokens)
+        print(f"LLM-Pruner calibration loss = {total_loss / total_tokens:.4f} "
+              f"({num_examples} samples, {total_tokens} target tokens, {len(chunks)} chunks)")
 
         def salience(w: torch.Tensor) -> torch.Tensor:
             wf = w.detach().float()
-            first = wf * w.grad.float()
+            first = wf * grad[w]
             if taylor in ("param_first", "vectorize"):
                 return first
             second = wf * acc_grad[w] * wf
@@ -202,6 +239,7 @@ def compute_importance(
         for w in weights:
             w.grad = None
         acc_grad.clear()
+        grad.clear()
         for p, flag in requires_grad.items():
             p.requires_grad_(flag)
 
@@ -212,6 +250,7 @@ def compute_importance(
         "group_reduction": group_reduction,
         "num_examples": num_examples,
         "seed": seed,
+        "chunk_size": chunk_size,
         "head_dim": first_attn.key_value_proj_dim,
     }
     return scores
