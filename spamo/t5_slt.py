@@ -3,6 +3,7 @@ import torch
 import torch.nn as nn
 import random
 import math
+import time
 from typing import Dict, List, Optional, Tuple, Any
 
 import torch.nn.functional as F
@@ -19,7 +20,7 @@ from utils.evaluate import evaluate_results
 from spamo.clip_loss import clip_loss
 from spamo.asb import AbstractSLT
 from spamo.pruning import apply_prune_spec, count_params, spec_summary
-from spamo.fp8_weights import quantize_fp8_weights
+from spamo import fp8_quant
 from transformers import (get_cosine_schedule_with_warmup, get_cosine_with_min_lr_schedule_with_warmup,
                           get_linear_schedule_with_warmup)
 
@@ -96,6 +97,8 @@ class FlanT5SLT(AbstractSLT):
         self.train_only_lora = False
         self.prune_spec = None
         self.test_log_prefix = 'test'
+        self.efficiency = {}  # compression stats, logged with the test metrics
+        self.gen_times = []  # (seconds, sentences) per test batch
 
         self.prepare_models(model_name)
 
@@ -131,19 +134,20 @@ class FlanT5SLT(AbstractSLT):
         self.load_state_dict(checkpoint['state_dict'])
         print(f'Checkpoint is loaded from {checkpoint_path}.')
 
-    def quantize_fp8(self) -> None:
-        """Post-training FP8 weight-only quantization of the T5 model (spamo/fp8_weights.py).
+    def compress(self, variant: str) -> None:
+        """Merge LoRA and quantize the T5 model (spamo/fp8_quant.py); variant 'none' only
+        merges. Statistics (sizes, compression time) are logged with the test metrics."""
+        self.efficiency = fp8_quant.compress(self, variant)
+        print(f"Compression {variant}: {self.efficiency}")
 
-        LoRA is merged into the base weights first, as for pruning, so the quantized model
-        is the one that would be deployed. Embeddings and lm_head stay in bf16.
-        """
-        if hasattr(self.t5_model, 'merge_and_unload'):
-            self.t5_model = self.t5_model.merge_and_unload()
-        n_total = count_params(self.t5_model)
-        q = quantize_fp8_weights(self.t5_model)
-        print(f"FP8 weights: {q['layers']} linear layers, {q['params'] / 1e6:.1f}M of "
-              f"{n_total / 1e6:.1f}M T5 params, {q['bytes_before'] / 1e9:.2f} GB -> "
-              f"{q['bytes_fp8'] / 1e9:.2f} GB")
+    def on_test_start(self) -> None:
+        # Memory and time of the whole test pass (weights + activations + beam search)
+        self.gen_times = []  # (seconds, sentences) per test batch
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+            self.efficiency["weights_on_gpu_gb"] = torch.cuda.memory_allocated() / 1e9
+            torch.cuda.reset_peak_memory_stats()
+        self._test_start = time.perf_counter()
 
     def prune(self, spec: Dict) -> None:
         """Physically remove the attention heads / FFN neurons in spec from the T5 model."""
@@ -614,7 +618,11 @@ class FlanT5SLT(AbstractSLT):
                 visual_outputs, visual_masks, inputs, split, batch_idx
             )
             
-            # Generate translations
+            # Generate translations (timed on the GPU when testing)
+            timed = split == "test" and torch.cuda.is_available()
+            if timed:
+                torch.cuda.synchronize()
+                t0 = time.perf_counter()
             generated = self.t5_model.generate(
                 inputs_embeds=input_embeds,
                 attention_mask=input_masks,
@@ -623,6 +631,9 @@ class FlanT5SLT(AbstractSLT):
                 top_p=0.9,
                 do_sample=True,
             )
+            if timed:
+                torch.cuda.synchronize()
+                self.gen_times.append((time.perf_counter() - t0, generated.shape[0]))
             
             # Decode generated outputs and references
             generated_strings = self.t5_tokenizer.batch_decode(generated, skip_special_tokens=True)
@@ -689,6 +700,22 @@ class FlanT5SLT(AbstractSLT):
             tokenizer='zh' if self.langs and self.langs[0] == 'Chinese' else '13a',
             device=self.device
         )
+        # Efficiency of the test pass (see on_test_start) and of the compression step
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+            eval_res['test/peak_mem_gb'] = torch.cuda.max_memory_allocated() / 1e9
+            eval_res['test/peak_reserved_gb'] = torch.cuda.max_memory_reserved() / 1e9
+        if self.gen_times:
+            eval_res['test/test_time_s'] = time.perf_counter() - self._test_start
+            secs, sents = zip(*self.gen_times)
+            eval_res['test/gen_time_s'] = sum(secs)
+            eval_res['test/gen_ms_per_sample'] = 1e3 * sum(secs) / sum(sents)
+            # without the first batch (CUDA / kernel warm-up)
+            if len(secs) > 1:
+                eval_res['test/gen_ms_per_sample_warm'] = 1e3 * sum(secs[1:]) / sum(sents[1:])
+        for k, v in self.efficiency.items():
+            eval_res[f'test/{k}'] = float(v)
+
         # e.g. 'test_pruned/bleu4' for the evaluation before recovery fine-tuning
         eval_res = {k.replace('test/', f'{self.test_log_prefix}/', 1): v for k, v in eval_res.items()}
 

@@ -126,9 +126,11 @@ def get_parser() -> argparse.ArgumentParser:
         help='Only compute and cache pruning importance scores, then exit'
     )
     parser.add_argument(
-        '--fp8_weights', action='store_true', default=False,
-        help='With --test: quantize the T5 weights to FP8 (e4m3, per output channel) '
-             'after loading --ckpt (post-training, weight-only; LoRA merged first)'
+        '--compress', type=str, default=None,
+        choices=['none', 'fp8_w', 'fp8_w_all', 'fp8_w8a8'],
+        help='With --test: load --ckpt, merge LoRA and apply this post-training FP8 '
+             'variant (spamo/fp8_quant.py; none = merged bf16 baseline), then test and '
+             'log metrics, memory and timing as test_<variant>/*'
     )
     return parser
 
@@ -485,14 +487,15 @@ def main():
             
             if not opt.no_test:
                 trainer.test(model, data)
-    elif opt.test and opt.fp8_weights:
-        # Quantize after loading: trainer.test(ckpt_path=...) would load the
+    elif opt.test and opt.compress is not None:
+        # Compress after loading: trainer.test(ckpt_path=...) would load the
         # checkpoint inside test() and overwrite the quantized weights
         if ckpt is None:
-            raise ValueError("--fp8_weights requires --ckpt pointing to a trained checkpoint")
+            raise ValueError("--compress requires --ckpt pointing to a trained checkpoint")
         model.load_pretrained_weights(ckpt)
-        model.quantize_fp8()
-        model.test_log_prefix = 'test_fp8'
+        model.to(torch.device("cuda"))  # quantize on the GPU the test runs on
+        model.compress(opt.compress)
+        model.test_log_prefix = f'test_{opt.compress}'
         trainer.test(model, data)
     elif opt.test:
         trainer.test(model, data, ckpt_path=ckpt)
