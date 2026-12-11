@@ -20,6 +20,7 @@ from torch import nn
 FP8 = torch.float8_e4m3fn
 FP8_MAX = torch.finfo(FP8).max  # 448
 VARIANTS = ("none", "fp8_w", "fp8_w_all", "fp8_w8a8")
+ACT_SCALE_LB = 1e-12  # lower bound on max|row| for the dynamic activation scales
 
 
 class FP8Embedding(nn.Module):
@@ -81,7 +82,11 @@ def quantize_t5(t5: nn.Module, variant: str) -> dict:
     )
 
     if variant == "fp8_w8a8":
-        config = Float8DynamicActivationFloat8WeightConfig(granularity=PerRow())
+        # activation_value_lb: torchao's per-token scale is max|row| / 448 with no lower
+        # bound, so an all-zero row (e.g. a padded position) gets scale 0 and turns into
+        # NaN (0/0), which attention then spreads over the whole sequence
+        config = Float8DynamicActivationFloat8WeightConfig(
+            granularity=PerRow(), activation_value_lb=ACT_SCALE_LB)
     else:
         config = Float8WeightOnlyConfig()
     include_head = variant == "fp8_w_all"
