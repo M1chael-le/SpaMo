@@ -1,13 +1,11 @@
-"""Post-training FP8 (e4m3) quantization of the T5 model with real FP8 storage (torchao).
+"""Post-training FP8 (e4m3) weight-only quantization of the T5 model with real FP8
+storage (torchao).
 
 Variants (no retraining, no calibration data):
-  none       bf16 baseline (LoRA merged, like the others)
-  fp8_w      weight-only: every T5 linear layer except lm_head is stored in FP8 with
-             one scale per output channel and dequantized for the matmul (bf16 compute)
-  fp8_w_all  fp8_w + lm_head and the shared token embedding in FP8 (one scale per
-             output channel / per token row)
-  fp8_w8a8   weights as fp8_w, and the inputs of those layers quantized to FP8 at run
-             time with one scale per token, so the matmuls run as FP8 GEMMs on the GPU
+  none   bf16 baseline (LoRA merged, like fp8_w)
+  fp8_w  weight-only: every T5 linear layer except lm_head is stored in FP8 with one
+         fp32 scale per output channel and dequantized for the matmul (bf16 compute);
+         lm_head, the token embedding, layer norms and everything outside T5 stay bf16
 
 torchao is not part of the SpaMo env; the FP8 jobs put it on PYTHONPATH
 (see Batch/fp8_eval.sbatch).
@@ -17,39 +15,11 @@ import time
 import torch
 from torch import nn
 
-FP8 = torch.float8_e4m3fn
-FP8_MAX = torch.finfo(FP8).max  # 448
-VARIANTS = ("none", "fp8_w", "fp8_w_all", "fp8_w8a8")
-ACT_SCALE_LB = 1e-12  # lower bound on max|row| for the dynamic activation scales
+VARIANTS = ("none", "fp8_w")
 
 
-class FP8Embedding(nn.Module):
-    """Token embedding stored in FP8 (e4m3) with one fp32 scale per token row."""
-
-    def __init__(self, emb: nn.Embedding):
-        super().__init__()
-        w = emb.weight.detach()
-        scale = w.float().abs().amax(dim=1, keepdim=True).clamp(min=1e-12) / FP8_MAX
-        # stored as uint8 (the FP8 bit pattern): row indexing works for any dtype
-        self.register_buffer("qweight", (w.float() / scale).to(FP8).view(torch.uint8))
-        self.register_buffer("scale", scale)
-        self.out_dtype = w.dtype
-        self.num_embeddings, self.embedding_dim = w.shape
-        self.padding_idx = emb.padding_idx
-
-    def forward(self, ids: torch.Tensor) -> torch.Tensor:
-        rows = self.qweight[ids].view(FP8).float() * self.scale[ids]
-        return rows.to(self.out_dtype)
-
-
-def _linear_filter(include_lm_head: bool):
-    def keep(module, fqn):
-        return (
-            isinstance(module, nn.Linear)
-            and "lora" not in fqn
-            and (include_lm_head or "lm_head" not in fqn)
-        )
-    return keep
+def _linear_filter(module, fqn):
+    return isinstance(module, nn.Linear) and "lora" not in fqn and "lm_head" not in fqn
 
 
 def tensor_bytes(t: torch.Tensor) -> int:
@@ -74,29 +44,15 @@ def quantize_t5(t5: nn.Module, variant: str) -> dict:
     if variant == "none":
         return {"quantized_linear_layers": 0, "linear_layers": n_linear}
 
-    from torchao.quantization import (
-        Float8DynamicActivationFloat8WeightConfig,
-        Float8WeightOnlyConfig,
-        PerRow,
-        quantize_,
-    )
+    from torchao.quantization import Float8WeightOnlyConfig, quantize_
 
-    if variant == "fp8_w8a8":
-        # activation_value_lb: torchao's per-token scale is max|row| / 448 with no lower
-        # bound, so an all-zero row (e.g. a padded position) gets scale 0 and turns into
-        # NaN (0/0), which attention then spreads over the whole sequence
-        config = Float8DynamicActivationFloat8WeightConfig(
-            granularity=PerRow(), activation_value_lb=ACT_SCALE_LB)
-    else:
-        config = Float8WeightOnlyConfig()
-    include_head = variant == "fp8_w_all"
-    names = [n for n, m in t5.named_modules() if _linear_filter(include_head)(m, n)]
-    quantize_(t5, config, filter_fn=_linear_filter(include_head))
-
-    if variant == "fp8_w_all":
-        emb = t5.get_input_embeddings()
-        assert t5.lm_head.weight is not emb.weight, "tied lm_head/embedding not supported"
-        t5.set_input_embeddings(FP8Embedding(emb))  # shared, encoder and decoder
+    names = [n for n, m in t5.named_modules() if _linear_filter(m, n)]
+    # a per-row scale of an all-zero row is 0 and gives NaN (0/0); torchao's weight
+    # quantization has no lower bound, so make sure there are no such rows
+    zero_rows = {n: int((m.weight.abs().amax(1) == 0).sum())
+                 for n, m in t5.named_modules() if _linear_filter(m, n)}
+    assert not any(zero_rows.values()), {n: z for n, z in zero_rows.items() if z}
+    quantize_(t5, Float8WeightOnlyConfig(), filter_fn=_linear_filter)  # per output channel
     return {"quantized_linear_layers": len(names), "linear_layers": n_linear}
 
 

@@ -127,9 +127,10 @@ def get_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         '--compress', type=str, default=None,
-        choices=['none', 'fp8_w', 'fp8_w_all', 'fp8_w8a8'],
+        choices=['none', 'fp8_w'],
         help='With --test: load --ckpt, merge LoRA and apply this post-training FP8 '
-             'variant (spamo/fp8_quant.py; none = merged bf16 baseline), then test and '
+             'variant (spamo/fp8_quant.py; none = merged bf16 baseline, fp8_w = FP8 '
+             'weight-only), then test and '
              'log metrics, memory and timing as test_<variant>/*'
     )
     return parser

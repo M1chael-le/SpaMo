@@ -8,21 +8,21 @@
 #SBATCH --output=/pfs/work9/workspace/scratch/ka_uvelk-slt-models/slurm/%x-%j.out
 #SBATCH --error=/pfs/work9/workspace/scratch/ka_uvelk-slt-models/slurm/%x-%j.err
 
-# Post-training FP8 quantization (no retraining), on the same checkpoint and config as
+# Post-training FP8 weight-only quantization (no retraining), on the same checkpoint and config as
 # the LLM-Pruner sweep (Batch/llm_pruner_common.sh). Tests every variant of
 # spamo/fp8_quant.py one after the other on the same GPU, so the timings compare:
-#   none (merged bf16 baseline), fp8_w, fp8_w_all, fp8_w8a8
+#   none (merged bf16 baseline), fp8_w (FP8 weight-only)
 # and logs, per variant, BLEU/ROUGE plus model size, peak GPU memory, generation time
 # and compression time as test_<variant>/*.
 # Runs the code of the checkout it is submitted from (submit from the repo root).
 # Test runs are logged under $WS/eval_logs as <dataset>_<variant>.
 # Usage: sbatch Batch/fp8_eval.sbatch phoenix|csl [variants...]
-#   e.g. sbatch Batch/fp8_eval.sbatch csl none fp8_w8a8
+#   e.g. sbatch Batch/fp8_eval.sbatch csl fp8_w
 
 set -euo pipefail
 DATASET="${1:?usage: fp8_eval.sbatch phoenix|csl [variants...]}"
 shift
-if [[ $# -gt 0 ]]; then VARIANTS=("$@"); else VARIANTS=(none fp8_w fp8_w_all fp8_w8a8); fi
+if [[ $# -gt 0 ]]; then VARIANTS=("$@"); else VARIANTS=(none fp8_w); fi
 source "$SLURM_SUBMIT_DIR/Batch/llm_pruner_common.sh"  # CKPT, CONFIG, env (cds to the SpaMo repo)
 cd "$SLURM_SUBMIT_DIR"
 
